@@ -109,6 +109,31 @@ func TestConfigPriorityAndFreshRead(t *testing.T) {
 	}
 }
 
+func TestGenerationPreferencesRoundTrip(t *testing.T) {
+	s := testStore(t)
+	want := generationPreferences{Model: "gpt-image-2.6", Size: "4096x4096", Quality: "high"}
+	if err := s.Save("https://example.com", "preference-key", want); err != nil {
+		t.Fatal(err)
+	}
+	value, err := s.Resolve(true)
+	if err != nil || value.Generation != want {
+		t.Fatalf("generation preferences did not round trip: %+v %v", value.Generation, err)
+	}
+	status := s.Status()
+	if status["model"] != want.Model || status["size"] != want.Size || status["quality"] != want.Quality {
+		t.Fatalf("status omitted generation preferences: %+v", status)
+	}
+	for _, invalid := range []generationPreferences{
+		{Model: "chat-only", Size: "2048x2048", Quality: "auto"},
+		{Model: "gpt-image-2", Size: "3000x3000", Quality: "auto"},
+		{Model: "gpt-image-2", Size: "2048x2048", Quality: "ultra"},
+	} {
+		if err := s.Save("https://example.com", "preference-key", invalid); err == nil {
+			t.Fatalf("accepted invalid generation preferences: %+v", invalid)
+		}
+	}
+}
+
 func TestFailedSavePreservesExistingConfiguration(t *testing.T) {
 	s := testStore(t)
 	if err := s.Save("https://example.com", "original-key"); err != nil {
@@ -224,6 +249,43 @@ func TestConfigurationHTTPBoundaryAndSave(t *testing.T) {
 	}
 }
 
+func TestConfigurationSavesSelectedGenerationPreferences(t *testing.T) {
+	s := testStore(t)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-image-2"},{"id":"gpt-image-2.6-sunburst-4k"}]}`)
+	}))
+	defer provider.Close()
+	ui := &configurationServer{store: s, host: "127.0.0.1:23456", token: randomID(), shutdown: func() {}}
+	body, _ := json.Marshal(map[string]any{
+		"api_url": provider.URL,
+		"api_key": "selected-preference-key",
+		"model":   "gpt-image-2.6-sunburst-4k",
+		"size":    "4096x4096",
+		"quality": "high",
+	})
+	w := apiRequest(ui, "POST", "/api/save", string(body), ui.token, "http://"+ui.host)
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	value, err := s.Resolve(true)
+	want := generationPreferences{Model: "gpt-image-2.6-sunburst-4k", Size: "4096x4096", Quality: "high"}
+	if err != nil || value.Generation != want {
+		t.Fatalf("selected preferences were not saved: %+v %v", value.Generation, err)
+	}
+
+	body, _ = json.Marshal(map[string]any{
+		"api_url": provider.URL,
+		"api_key": "selected-preference-key",
+		"model":   "gpt-image-unavailable",
+		"size":    "2048x2048",
+		"quality": "auto",
+	})
+	w = apiRequest(ui, "POST", "/api/save", string(body), ui.token, "http://"+ui.host)
+	if w.Code != http.StatusBadRequest {
+		t.Fatal("unavailable model was accepted", w.Code, w.Body.String())
+	}
+}
+
 func TestDiagnosticsDoNotGenerateOrLeakCredentials(t *testing.T) {
 	key := "secret-reflected-by-provider"
 	calls := 0
@@ -290,7 +352,7 @@ func TestPaidImageDiagnosticOneRequest(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"b64_json": image}}})
 	}))
 	defer provider.Close()
-	result := checkImage(context.Background(), provider.URL+"/v1", "test-key")
+	result := checkImage(context.Background(), provider.URL+"/v1", "test-key", configurationInput{})
 	if !result.OK || calls != 1 || result.Model != preferredModel || !strings.HasPrefix(result.Image, "data:image/png;base64,") {
 		t.Fatal("image test failed", result)
 	}
@@ -303,7 +365,7 @@ func TestPaidImageDiagnosticOneRequest(t *testing.T) {
 		w.WriteHeader(524)
 	}))
 	defer failed.Close()
-	result = checkImage(context.Background(), failed.URL+"/v1", "test-key")
+	result = checkImage(context.Background(), failed.URL+"/v1", "test-key", configurationInput{})
 	if result.OK || calls != 2 {
 		t.Fatal("paid diagnostic unexpectedly retried")
 	}

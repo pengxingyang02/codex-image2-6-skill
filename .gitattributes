@@ -4,4 +4,4 @@
 *.mod text eol=lf
 *.command text eol=lf
 *.cmd text eol=crlf
-codex-image2/bin/* -text
+codex-image2-6/bin/* -text

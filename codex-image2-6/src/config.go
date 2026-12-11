@@ -27,16 +27,24 @@ type keyVault interface {
 }
 
 type diskConfig struct {
-	Version int          `json:"version"`
-	APIURL  string       `json:"api_url"`
-	Secret  storedSecret `json:"secret"`
+	Version    int                   `json:"version"`
+	APIURL     string                `json:"api_url"`
+	Secret     storedSecret          `json:"secret"`
+	Generation generationPreferences `json:"generation,omitempty"`
+}
+
+type generationPreferences struct {
+	Model   string `json:"model,omitempty"`
+	Size    string `json:"size,omitempty"`
+	Quality string `json:"quality,omitempty"`
 }
 
 type settings struct {
-	APIURL  string
-	APIKey  string
-	Source  string
-	Storage string
+	APIURL     string
+	APIKey     string
+	Source     string
+	Storage    string
+	Generation generationPreferences
 }
 
 type configStore struct {
@@ -60,6 +68,40 @@ func randomID() string {
 	return hex.EncodeToString(data[:])
 }
 
+func defaultGenerationPreferences() generationPreferences {
+	return generationPreferences{Model: defaultModel, Size: defaultSize, Quality: defaultQuality}
+}
+
+func normalizeGenerationPreferences(value generationPreferences) (generationPreferences, error) {
+	defaults := defaultGenerationPreferences()
+	value.Model = strings.TrimSpace(value.Model)
+	value.Size = strings.TrimSpace(value.Size)
+	value.Quality = strings.TrimSpace(value.Quality)
+	if value.Model == "" {
+		value.Model = defaults.Model
+	}
+	if value.Size == "" {
+		value.Size = defaults.Size
+	}
+	if value.Quality == "" {
+		value.Quality = defaults.Quality
+	}
+	if !isImageModel(value.Model) {
+		return generationPreferences{}, errors.New("请选择检测结果中的图片模型")
+	}
+	switch value.Size {
+	case "1024x1024", "2048x2048", "4096x4096":
+	default:
+		return generationPreferences{}, errors.New("分辨率必须选择 1K、2K 或 4K")
+	}
+	switch value.Quality {
+	case "auto", "low", "medium", "high":
+	default:
+		return generationPreferences{}, errors.New("质量必须选择自动、低、中或高")
+	}
+	return value, nil
+}
+
 // Keep address and key together: an existing local config never borrows an
 // environment key, and a broken local config never silently changes providers.
 func (s *configStore) Resolve(requireKey bool) (settings, error) {
@@ -73,7 +115,11 @@ func (s *configStore) Resolve(requireKey bool) (settings, error) {
 		if err != nil {
 			return settings{Source: "local"}, errors.New("本地 API 地址无效，请运行 configure 重新配置")
 		}
-		value := settings{APIURL: base, Source: "local", Storage: disk.Secret.Kind}
+		generation, generationErr := normalizeGenerationPreferences(disk.Generation)
+		if generationErr != nil {
+			return settings{APIURL: base, Source: "local", Storage: disk.Secret.Kind}, errors.New("本地生成偏好无效，请运行 configure 重新保存配置")
+		}
+		value := settings{APIURL: base, Source: "local", Storage: disk.Secret.Kind, Generation: generation}
 		if requireKey {
 			value.APIKey, err = s.vault.Open(disk.Secret)
 			if err != nil || validateKey(value.APIKey) != nil {
@@ -94,7 +140,7 @@ func (s *configStore) Resolve(requireKey bool) (settings, error) {
 	if err != nil {
 		return settings{Source: "environment"}, err
 	}
-	value := settings{APIURL: base, APIKey: key, Source: "environment", Storage: "environment"}
+	value := settings{APIURL: base, APIKey: key, Source: "environment", Storage: "environment", Generation: defaultGenerationPreferences()}
 	if key == "" {
 		value.Source = "none"
 		value.Storage = ""
@@ -168,13 +214,21 @@ func validateKey(key string) error {
 	return nil
 }
 
-func (s *configStore) Save(base, key string) error {
+func (s *configStore) Save(base, key string, requested ...generationPreferences) error {
 	base, err := normalizeAPIBase(base)
 	if err != nil {
 		return err
 	}
 	key = strings.TrimSpace(key)
 	if err := validateKey(key); err != nil {
+		return err
+	}
+	generation := defaultGenerationPreferences()
+	if len(requested) > 0 {
+		generation = requested[0]
+	}
+	generation, err = normalizeGenerationPreferences(generation)
+	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
@@ -190,7 +244,7 @@ func (s *configStore) Save(base, key string) error {
 			s.vault.Delete(secret)
 		}
 	}()
-	data, _ := json.MarshalIndent(diskConfig{Version: 1, APIURL: base, Secret: secret}, "", "  ")
+	data, _ := json.MarshalIndent(diskConfig{Version: 1, APIURL: base, Secret: secret, Generation: generation}, "", "  ")
 	file, err := os.CreateTemp(filepath.Dir(s.path), ".config-*")
 	if err != nil {
 		return errors.New("无法创建配置文件，请检查目录权限")
@@ -220,6 +274,11 @@ func (s *configStore) Save(base, key string) error {
 func (s *configStore) Status() map[string]any {
 	value, err := s.Resolve(true)
 	result := map[string]any{"configured": err == nil, "source": value.Source, "api_url": value.APIURL, "storage": value.Storage, "config_path": s.path}
+	if value.Generation.Model != "" {
+		result["model"] = value.Generation.Model
+		result["size"] = value.Generation.Size
+		result["quality"] = value.Generation.Quality
+	}
 	if err != nil {
 		result["message"] = err.Error()
 	}

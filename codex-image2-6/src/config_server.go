@@ -92,6 +92,16 @@ type configurationServer struct {
 	mu       sync.Mutex
 }
 
+type configurationInput struct {
+	APIURL            string `json:"api_url"`
+	APIKey            string `json:"api_key"`
+	Model             string `json:"model"`
+	Size              string `json:"size"`
+	Quality           string `json:"quality"`
+	ConfirmPaid       bool   `json:"confirm_paid"`
+	ConfirmUnverified bool   `json:"confirm_unverified"`
+}
+
 func serveConfiguration() error {
 	store, err := defaultConfigStore()
 	if err != nil {
@@ -183,12 +193,7 @@ func (s *configurationServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		writeConfigJSON(w, http.StatusOK, map[string]string{"api_key": current.APIKey, "api_url": current.APIURL})
 		return
 	}
-	var input struct {
-		APIURL            string `json:"api_url"`
-		APIKey            string `json:"api_key"`
-		ConfirmPaid       bool   `json:"confirm_paid"`
-		ConfirmUnverified bool   `json:"confirm_unverified"`
-	}
+	var input configurationInput
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -232,16 +237,32 @@ func (s *configurationServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			writeConfigJSON(w, http.StatusOK, result)
 			return
 		}
+		generation := generationPreferences{Model: input.Model, Size: input.Size, Quality: input.Quality}
+		if strings.TrimSpace(generation.Model) == "" && result.Model != "" {
+			generation.Model = result.Model
+		}
+		generation, err = normalizeGenerationPreferences(generation)
+		if err != nil {
+			writeConfigJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
+			return
+		}
+		if result.OK && !containsModel(result.Models, generation.Model) {
+			writeConfigJSON(w, http.StatusBadRequest, map[string]string{"message": "所选模型不在当前密钥可访问的图片模型列表中，请重新检测并选择"})
+			return
+		}
 		s.mu.Lock()
-		err = s.store.Save(base, key)
+		err = s.store.Save(base, key, generation)
 		s.mu.Unlock()
 		if err != nil {
 			writeConfigJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
 			return
 		}
 		result.Saved = true
+		result.Model = generation.Model
+		result.Size = generation.Size
+		result.Quality = generation.Quality
 		if result.OK {
-			result.Message = "配置已保存，将使用 " + result.Model + "。实际生图仍以图片接口结果为准，无需重启 Codex。"
+			result.Message = "配置已保存：" + result.Model + "，" + resolutionLabel(result.Size) + "，质量 " + qualityLabel(result.Quality) + "。实际生图仍以图片接口结果为准，无需重启 Codex。"
 		} else {
 			result.Message = "配置已按你的选择保存，但尚未确认生图模型权限。\n" + result.Message
 		}
@@ -257,7 +278,7 @@ func (s *configurationServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			writeConfigJSON(w, http.StatusBadRequest, map[string]string{"message": "请先确认生图测试可能产生费用"})
 			return
 		}
-		writeConfigJSON(w, http.StatusOK, checkImage(r.Context(), base, key))
+		writeConfigJSON(w, http.StatusOK, checkImage(r.Context(), base, key, input))
 	default:
 		http.NotFound(w, r)
 	}
@@ -269,11 +290,48 @@ type connectionResult struct {
 	Message              string   `json:"message"`
 	Image                string   `json:"image,omitempty"`
 	Model                string   `json:"model,omitempty"`
+	Size                 string   `json:"size,omitempty"`
+	Quality              string   `json:"quality,omitempty"`
 	Models               []string `json:"models"`
 	ModelsChecked        bool     `json:"models_checked"`
 	RequiresConfirmation bool     `json:"requires_confirmation,omitempty"`
 	Saved                bool     `json:"saved,omitempty"`
 	APIURL               string   `json:"api_url,omitempty"`
+}
+
+func containsModel(models []string, target string) bool {
+	for _, model := range models {
+		if model == target {
+			return true
+		}
+	}
+	return false
+}
+
+func resolutionLabel(size string) string {
+	switch size {
+	case "1024x1024":
+		return "1K"
+	case "2048x2048":
+		return "2K"
+	case "4096x4096":
+		return "4K"
+	default:
+		return size
+	}
+}
+
+func qualityLabel(quality string) string {
+	switch quality {
+	case "low":
+		return "低"
+	case "medium":
+		return "中"
+	case "high":
+		return "高"
+	default:
+		return "自动"
+	}
 }
 
 func diagnosticClient(timeout time.Duration) *http.Client {
@@ -339,9 +397,27 @@ func checkConnection(ctx context.Context, base, key string) connectionResult {
 	return connectionResult{OK: true, Level: "success", Message: message, Model: model, Models: ids, ModelsChecked: true}
 }
 
-func checkImage(ctx context.Context, base, key string) connectionResult {
-	model := (&imageModelSelector{}).Select(ctx, settings{APIURL: base, APIKey: key}, "auto", false, 8*time.Second)
-	payload, _ := json.Marshal(map[string]any{"model": model, "prompt": "A small blue circle on a plain white background.", "size": "1024x1024", "quality": "low", "n": 1})
+func checkImage(ctx context.Context, base, key string, input configurationInput) connectionResult {
+	model := strings.TrimSpace(input.Model)
+	if model == "" {
+		model = "auto"
+	}
+	size := strings.TrimSpace(input.Size)
+	if size == "" {
+		size = "1024x1024"
+	}
+	quality := strings.TrimSpace(input.Quality)
+	if quality == "" {
+		quality = "low"
+	}
+	if model != "auto" && !isImageModel(model) {
+		return connectionResult{Level: "error", Message: "请选择检测结果中的图片模型"}
+	}
+	if err := validateCommon(commonArgs{model: model, size: size, quality: quality, n: 1, maxAttempts: 1, timeout: time.Second}); err != nil {
+		return connectionResult{Level: "error", Message: err.Error()}
+	}
+	model = (&imageModelSelector{}).Select(ctx, settings{APIURL: base, APIKey: key}, model, false, 8*time.Second)
+	payload, _ := json.Marshal(map[string]any{"model": model, "prompt": "A small blue circle on a plain white background.", "size": size, "quality": quality, "n": 1})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(base, "generations"), bytes.NewReader(payload))
 	if err != nil {
 		return networkResult(err)
@@ -379,12 +455,12 @@ func checkImage(ctx context.Context, base, key string) connectionResult {
 		}
 		mime := http.DetectContentType(data)
 		if mime == "image/png" || mime == "image/jpeg" || mime == "image/webp" {
-			return connectionResult{OK: true, Level: "success", Message: "测试生图成功，使用模型：" + model + "。", Model: model, Image: "data:" + mime + ";base64," + result.Data[0].B64JSON}
+			return connectionResult{OK: true, Level: "success", Message: "测试生图成功，使用模型：" + model + "，" + resolutionLabel(size) + "，质量 " + qualityLabel(quality) + "。", Model: model, Size: size, Quality: quality, Image: "data:" + mime + ";base64," + result.Data[0].B64JSON}
 		}
 		return connectionResult{Level: "error", Message: "服务返回的数据不是支持的图片格式"}
 	}
 	if result.Data[0].URL != "" {
-		return connectionResult{OK: true, Level: "success", Message: "图片接口已返回图片链接，使用模型：" + model + "。可以返回 Codex 正式生图。", Model: model}
+		return connectionResult{OK: true, Level: "success", Message: "图片接口已返回图片链接，使用模型：" + model + "，" + resolutionLabel(size) + "，质量 " + qualityLabel(quality) + "。可以返回 Codex 正式生图。", Model: model, Size: size, Quality: quality}
 	}
 	return connectionResult{Level: "error", Message: "图片接口未返回图片数据"}
 }

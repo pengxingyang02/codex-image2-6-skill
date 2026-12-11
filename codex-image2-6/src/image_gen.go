@@ -24,9 +24,10 @@ import (
 
 const (
 	defaultAPIURL  = "https://apinebula.ai/v1"
-	defaultModel   = "gpt-image-2"
+	defaultModel   = "gpt-image-2.6-sunburst"
 	preferredModel = "gpt-image-2.5"
-	defaultSize    = "1024x1024"
+	fallbackModel  = "gpt-image-2"
+	defaultSize    = "2048x2048"
 	defaultQuality = "auto"
 	defaultOutDir  = "output/imagegen"
 )
@@ -385,10 +386,14 @@ func printJSON(value any) {
 
 func parseCommon(fs *flag.FlagSet, argv []string, args *commonArgs) error {
 	var timeout float64
-	fs.StringVar(&args.model, "model", "auto", "auto prefers listed gpt-image-2.5, then gpt-image-2, then other gpt-image models by ID; falls back to gpt-image-2; or specify an exact model")
+	defaults := defaultGenerationPreferences()
+	if configured, err := resolveSettings(false); err == nil {
+		defaults = configured.Generation
+	}
+	fs.StringVar(&args.model, "model", defaults.Model, "configured image model; use auto for service model discovery or specify an exact model")
 	args.modelSelector = &imageModelSelector{}
-	fs.StringVar(&args.size, "size", defaultSize, "auto or WIDTHxHEIGHT")
-	fs.StringVar(&args.quality, "quality", defaultQuality, "low, medium, high, or auto")
+	fs.StringVar(&args.size, "size", defaults.Size, "configured size or auto/WIDTHxHEIGHT")
+	fs.StringVar(&args.quality, "quality", defaults.Quality, "configured quality or low, medium, high, or auto")
 	fs.IntVar(&args.n, "n", 1, "number of variants (1-10)")
 	fs.StringVar(&args.outDir, "out-dir", defaultOutDir, "default output directory")
 	fs.BoolVar(&args.force, "force", false, "overwrite existing outputs")

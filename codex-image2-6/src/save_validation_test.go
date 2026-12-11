@@ -20,7 +20,7 @@ func TestSaveChecksPermissionsBeforeReplacingConfig(t *testing.T) {
 		allowed, confirmable bool
 	}{
 		{"preferred", `{"data":[{"id":"chat-only"},{"id":"gpt-image-2.5"}]}`, preferredModel, 200, true, false},
-		{"legacy", `{"data":[{"id":"gpt-image-2"}]}`, defaultModel, 200, true, false},
+		{"legacy", `{"data":[{"id":"gpt-image-2"}]}`, fallbackModel, 200, true, false},
 		{"new-version", `{"data":[{"id":"gpt-image-2.6"}]}`, "gpt-image-2.6", 200, true, false},
 		{"older-version", `{"data":[{"id":"gpt-image-1"}]}`, "gpt-image-1", 200, true, false},
 		{"variant", `{"data":[{"id":"gpt-image-1-mini"}]}`, "gpt-image-1-mini", 200, true, false},
@@ -111,7 +111,7 @@ func TestConnectionReturnsCurrentKeysModelList(t *testing.T) {
 	if !result.OK || !result.ModelsChecked || result.Model != preferredModel {
 		t.Fatal("invalid model-list result", result)
 	}
-	want := []string{preferredModel, defaultModel, "gpt-image-2.6", "chat-a", "chat-z"}
+	want := []string{preferredModel, fallbackModel, "gpt-image-2.6", "chat-a", "chat-z"}
 	if !reflect.DeepEqual(result.Models, want) {
 		t.Fatal("missing, duplicated or unsafe display model IDs", result.Models)
 	}

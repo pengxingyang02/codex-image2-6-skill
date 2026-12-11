@@ -26,8 +26,8 @@ func listedImageModel(ids []string) string {
 	if slices.Contains(ids, preferredModel) {
 		return preferredModel
 	}
-	if slices.Contains(ids, defaultModel) {
-		return defaultModel
+	if slices.Contains(ids, fallbackModel) {
+		return fallbackModel
 	}
 	model := ""
 	for _, id := range ids {
@@ -36,7 +36,7 @@ func listedImageModel(ids []string) string {
 		}
 	}
 	if model == "" {
-		return defaultModel
+		return fallbackModel
 	}
 	return model
 }
@@ -71,7 +71,7 @@ func displayModelIDs(ids []string, key string) []string {
 		if id == preferredModel {
 			return 0
 		}
-		if id == defaultModel {
+		if id == fallbackModel {
 			return 1
 		}
 		if isImageModel(id) {
@@ -124,7 +124,7 @@ func (s *imageModelSelector) Select(ctx context.Context, config settings, reques
 	}
 	// A dry-run never performs discovery or claims that availability was checked.
 	if dryRun {
-		return defaultModel
+		return fallbackModel
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -136,7 +136,7 @@ func (s *imageModelSelector) Select(ctx context.Context, config settings, reques
 		timeout = 8 * time.Second
 	}
 	ids, status, err := fetchModelList(ctx, config.APIURL, config.APIKey, timeout)
-	model := defaultModel
+	model := fallbackModel
 	if err == nil && status >= 200 && status < 300 {
 		model = listedImageModel(displayModelIDs(ids, config.APIKey))
 	}

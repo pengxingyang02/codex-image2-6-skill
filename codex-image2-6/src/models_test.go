@@ -66,20 +66,20 @@ func TestAutomaticImageModelSelection(t *testing.T) {
 	}{
 		{"both", `{"data":[{"id":"gpt-image-2"},{"id":"gpt-image-2.5"}]}`, preferredModel, 200},
 		{"preferred-only", `{"data":[{"id":"gpt-image-2.5"}]}`, preferredModel, 200},
-		{"legacy-only", `{"data":[{"id":"gpt-image-2"}]}`, defaultModel, 200},
+		{"legacy-only", `{"data":[{"id":"gpt-image-2"}]}`, fallbackModel, 200},
 		{"new-version-only", `{"data":[{"id":"gpt-image-2.6"}]}`, "gpt-image-2.6", 200},
 		{"older-version-only", `{"data":[{"id":"gpt-image-1"}]}`, "gpt-image-1", 200},
 		{"variant-only", `{"data":[{"id":"gpt-image-1-mini"}]}`, "gpt-image-1-mini", 200},
 		{"family-name", `{"data":[{"id":"gpt-image"}]}`, "gpt-image", 200},
 		{"preferred-with-new-version", `{"data":[{"id":"gpt-image-2.6"},{"id":"gpt-image-2.5"}]}`, preferredModel, 200},
-		{"legacy-with-older-version", `{"data":[{"id":"gpt-image-1"},{"id":"gpt-image-2"}]}`, defaultModel, 200},
+		{"legacy-with-older-version", `{"data":[{"id":"gpt-image-1"},{"id":"gpt-image-2"}]}`, fallbackModel, 200},
 		{"other-models-ordered", `{"data":[{"id":"gpt-image-2.6"},{"id":"gpt-image-1-mini"},{"id":"chat-model"}]}`, "gpt-image-1-mini", 200},
 		{"other-models-reversed", `{"data":[{"id":"gpt-image-1-mini"},{"id":"gpt-image-2.6"}]}`, "gpt-image-1-mini", 200},
-		{"unrelated-prefix", `{"data":[{"id":"gpt-imagery"}]}`, defaultModel, 200},
-		{"hidden", `{"data":[]}`, defaultModel, 200},
-		{"unsupported", "", defaultModel, 404},
-		{"unauthorized", "", defaultModel, 401},
-		{"bad-json", `<html>not an API</html>`, defaultModel, 200},
+		{"unrelated-prefix", `{"data":[{"id":"gpt-imagery"}]}`, fallbackModel, 200},
+		{"hidden", `{"data":[]}`, fallbackModel, 200},
+		{"unsupported", "", fallbackModel, 404},
+		{"unauthorized", "", fallbackModel, 401},
+		{"bad-json", `<html>not an API</html>`, fallbackModel, 200},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
@@ -102,7 +102,7 @@ func TestAutomaticImageModelSelection(t *testing.T) {
 			if calls != 1 {
 				t.Fatal("selector did not reuse discovery", calls)
 			}
-			if model := selector.Select(context.Background(), config, "gpt-image-2", false, time.Second); model != defaultModel || calls != 1 {
+			if model := selector.Select(context.Background(), config, "gpt-image-2", false, time.Second); model != fallbackModel || calls != 1 {
 				t.Fatal("explicit override ignored")
 			}
 			config.APIKey = "different-synthetic-key"
@@ -120,12 +120,12 @@ func TestModelDryRunAndCanceledDiscovery(t *testing.T) {
 	defer provider.Close()
 	config := settings{APIURL: provider.URL + "/v1", APIKey: "synthetic-key"}
 	selector := &imageModelSelector{}
-	if selector.Select(context.Background(), config, "auto", true, time.Second) != defaultModel || calls != 0 {
+	if selector.Select(context.Background(), config, "auto", true, time.Second) != fallbackModel || calls != 0 {
 		t.Fatal("dry-run made network requests")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if (&imageModelSelector{}).Select(ctx, config, "auto", false, time.Second) != defaultModel {
+	if (&imageModelSelector{}).Select(ctx, config, "auto", false, time.Second) != fallbackModel {
 		t.Fatal("unavailable discovery blocked fallback")
 	}
 }
@@ -186,7 +186,7 @@ func TestListedModelReachesGenerationEditAndBatch(t *testing.T) {
 			before := probes.Load()
 			jobs := filepath.Join(t.TempDir(), "jobs.jsonl")
 			_ = os.WriteFile(jobs, []byte("{\"prompt\":\"one\",\"out\":\"one.png\"}\n{\"prompt\":\"two\",\"out\":\"two.png\"}\n"), 0600)
-			if err := runBatch([]string{"--input", jobs, "--out-dir", t.TempDir(), "--concurrency", "2"}); err != nil {
+			if err := runBatch([]string{"--input", jobs, "--out-dir", t.TempDir(), "--concurrency", "2", "--model", "auto"}); err != nil {
 				t.Fatal(err)
 			}
 			if probes.Load()-before != 1 || images.Load() != 4 {
