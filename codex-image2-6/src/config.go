@@ -57,7 +57,11 @@ func defaultConfigStore() (*configStore, error) {
 	if err != nil {
 		return nil, errors.New("无法找到用户配置目录，请检查系统的用户目录设置")
 	}
-	return &configStore{path: filepath.Join(dir, "codex-image2", "config.json"), vault: platformVault{}}, nil
+	vault, err := selectCredentialVault()
+	if err != nil {
+		return nil, err
+	}
+	return &configStore{path: filepath.Join(dir, "codex-image2", "config.json"), vault: vault}, nil
 }
 
 func randomID() string {
@@ -274,6 +278,9 @@ func (s *configStore) Save(base, key string, requested ...generationPreferences)
 func (s *configStore) Status() map[string]any {
 	value, err := s.Resolve(true)
 	result := map[string]any{"configured": err == nil, "source": value.Source, "api_url": value.APIURL, "storage": value.Storage, "config_path": s.path}
+	if _, plain := s.vault.(plaintextVault); plain {
+		result["save_storage"] = "plaintext"
+	}
 	if value.Generation.Model != "" {
 		result["model"] = value.Generation.Model
 		result["size"] = value.Generation.Size

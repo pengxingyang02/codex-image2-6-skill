@@ -99,7 +99,7 @@ async function refresh(){
   el('source').className='source good';el('source').textContent=(state.source==='local'?'✓ 正在使用本地保存的配置':'✓ 已检测到环境变量配置；保存后将使用本地配置')+' · '+savedModel+' · '+(savedSize==='1024x1024'?'1K':savedSize==='4096x4096'?'4K':'2K')+' · 质量 '+({auto:'自动',low:'低',medium:'中',high:'高'}[savedQuality]||savedQuality);
   el('key').placeholder='已配置密钥；留空可沿用';el('keyhint').textContent='点击显示可查看已保存密钥，30 秒后自动隐藏。切换服务地址时请重新输入对应密钥。';
  }else{el('source').className='source';el('source').textContent=state.source==='local'?'已有配置需要修复，请重新填写密钥':'首次使用 · 填写下方信息即可完成配置';if(state.source==='local')message(state.message,'warning');}
- const storage=state.storage==='macos-keychain'?'密钥保存在 macOS 钥匙串。':state.storage==='windows-dpapi'?'密钥通过 Windows 当前用户加密保存。':'';
+ const storage=state.save_storage==='plaintext'?'明文模式。保存会覆盖原配置，能读取本地配置文件的程序可以直接使用密钥。':state.storage==='macos-keychain'?'密钥保存在 macOS 钥匙串。':state.storage==='windows-dpapi'?'密钥通过 Windows 当前用户加密保存。':state.storage==='plaintext'?'已有配置使用明文存储，本次保存将使用当前用户加密。':'';
  el('storage').textContent=storage+'配置保存在当前系统用户目录，升级 Skill 后仍然保留。保存后无需重启 Codex。';
 }
 async function perform(action,confirmUnverified=false){

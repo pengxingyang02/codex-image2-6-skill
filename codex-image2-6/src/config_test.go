@@ -152,6 +152,39 @@ func TestFailedSavePreservesExistingConfiguration(t *testing.T) {
 	}
 }
 
+func TestWindowsPlaintextOptIn(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows only")
+	}
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("CODEX_API_URL", "")
+	t.Setenv("CODEX_IMAGE2_STORAGE", "plaintext")
+	store, err := defaultConfigStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Status()["save_storage"] != "plaintext" {
+		t.Fatal("missing plaintext warning before first save")
+	}
+	const key = "synthetic-plaintext-test"
+	if err := store.Save("https://example.com", key); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveSettings(true)
+	if err != nil || got.Storage != "plaintext" || got.APIKey != key {
+		t.Fatal("plaintext round trip failed")
+	}
+	status, err := json.Marshal(store.Status())
+	if err != nil || bytes.Contains(status, []byte(key)) {
+		t.Fatal("unsafe status")
+	}
+	t.Setenv("CODEX_IMAGE2_STORAGE", "")
+	if _, err := resolveSettings(true); err == nil {
+		t.Fatal("default mode accepted plaintext")
+	}
+}
+
 func TestWindowsEncryptionRoundTrip(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows DPAPI integration")
